@@ -116,7 +116,7 @@ def _refuse_pending_layout_migration() -> None:
     if (reason := pending_migration()) is not None:
         raise LayoutMigrationPending(
             f"The data folder needs `python -m open_geo_service.migrate_layout` before its state is imported: "
-            f"{reason}. Stop every server on it and run it, then start this one."
+            f"{reason}. Starting the server runs it, or run it by hand."
         )
 
 
@@ -250,6 +250,10 @@ def _import(connection: sqlite3.Connection, data_root: Path) -> None:
             job_id = _mapping(item, path).get("delivery_job_id")
             if not isinstance(job_id, str):
                 raise ValueError(f"the reservation {key!r} names no delivery job")
+            if connection.execute("SELECT 1 FROM jobs WHERE job_id = ?", (job_id,)).fetchone() is None:
+                # Reserved before a crash kept its job from being created, which the table no longer allows.
+                logger.info("Not importing the delivery reservation %s, whose job was never created", key)
+                continue
             connection.execute("INSERT INTO delivery_reservations VALUES (?, ?, ?)", (key, job_id, json.dumps(item)))
 
     folder = data_root / "gc-pending"

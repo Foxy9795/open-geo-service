@@ -71,7 +71,7 @@ write; it never changes a route's tier. This is the server's role, not an access
 
 Reads stay public by default. A private deployment gates them with `authentication.require_for_read`:
 every public route then needs the authenticated tier, except the few a client needs to find out
-how to sign in (openEO discovery, `/credentials/*`, the API reference, `/health`, `/me`,
+how to sign in (openEO discovery, `/credentials/*`, the API reference, `/health`, `/ready`, `/me`,
 `/account` and sign-in itself). A browser opening a page of the web interface
 (`/app/...`) without signing in is sent to the sign-in page. The table's tiers do not change, so a reader, which reads
 them, still serves reads to a token.
@@ -331,7 +331,7 @@ operator tier, and would admit no one with authentication on through `enabled` a
 one needs a token or OIDC provider, and an instance with restricted datasets refuses to start
 without one. A reader started before the writer has set up the state database starts, and answers
 `503` until it can read the restrictions; if it then finds some with no token or OIDC provider
-configured, it answers `503` to every read that consults them.
+configured, it answers `503` to every read that consults them, and `GET /ready` fails.
 
 Browser map readers and object storage come later. Signed links work in QGIS, Python and browser
 readers alike, where a cookie serves only the Open Geo Service web interface: a Zarr store gets one
