@@ -34,7 +34,7 @@ def _record(dataset_id: str = "chirps_monthly", **fields: Any) -> Any:
         "last_updated": "2026-09-01T07:58:03Z",
         "links": [
             {"href": f"/datasets/{dataset_id}", "rel": "self", "title": "Dataset detail"},
-            {"href": f"/zarr/{dataset_id}", "rel": "zarr", "title": "Zarr store"},
+            {"href": f"/stac/rasters/{dataset_id}/collection.json", "rel": "stac", "title": "STAC collection"},
         ],
         # Required since GeoParquet feature collections landed: a listing has to tell a
         # raster from a feature without a request per row.
