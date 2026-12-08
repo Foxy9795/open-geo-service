@@ -9,9 +9,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from open_geo_service import config as api_config
-from open_geo_service import writer_lease
 from open_geo_service.main import service
 from open_geo_service.reader import refuses
+from open_geo_service.storage import writer_lease
 
 from .conftest import MountedClientFactory
 

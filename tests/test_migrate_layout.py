@@ -15,8 +15,8 @@ from fastapi.testclient import TestClient
 from open_geo_service import config as api_config
 from open_geo_service import migrate_layout
 from open_geo_service.openeo import job_store
-from open_geo_service.shared import layout
 from open_geo_service.stac import portolan
+from open_geo_service.storage import layout
 
 from .conftest import back_to_json_records
 from .test_writer_lease import start_other_writer

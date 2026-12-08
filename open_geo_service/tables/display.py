@@ -15,7 +15,7 @@ from typing import Any
 from open_geo_service import config as api_config
 from open_geo_service import storage
 from open_geo_service.ingestions.schemas import ArtifactRecord
-from open_geo_service.shared import layout
+from open_geo_service.storage import layout
 
 logger = logging.getLogger(__name__)
 
@@ -175,8 +175,8 @@ def redraw_table_thumbnails(changed: str) -> None:
     too, since a write draws every table's thumbnail and the route serves the latest record. Each
     under its table's lock, as a write draws it.
     """
-    from open_geo_service import writer_lease
     from open_geo_service.ingestions import services as ingestion_services
+    from open_geo_service.storage import writer_lease
 
     affected = [
         dataset_id
