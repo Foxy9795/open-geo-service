@@ -25,7 +25,14 @@ BUSY_TIMEOUT_SECONDS = 5.0
 
 
 class StateDatabaseUnavailable(RuntimeError):
-    """A reader cannot read the database: not set up, of another schema, or without its WAL files."""
+    """A reader cannot read the database: not set up, of another schema, or without its WAL files.
+
+    The message names the database's path, for the log; *reason* says the same without it, for a response.
+    """
+
+    def __init__(self, path: Path, reason: str) -> None:
+        super().__init__(f"{path} {reason}")
+        self.reason = f"The state database {reason}"
 
 
 class StateDatabaseTooNew(RuntimeError):
@@ -96,9 +103,11 @@ _local = threading.local()
 def connection() -> sqlite3.Connection:
     """This thread's connection to the configured instance's database, opened on first use.
 
-    Read-write in the writer, read-only on a reader (`role: reader`). The writer sets
-    the database up at its start (`migrate.prepare`); until then this raises
-    :class:`StateDatabaseUnavailable` rather than create an empty one.
+    Read-write in the writer, read-only on a reader (`role: reader`). The database is set up by
+    whoever takes the writer lease (`migrate.prepare`): the writer when it starts, or a script on
+    its first write (`store_write`). A read never takes the lease, so a script that only reads does
+    not keep the writer from starting; before the database is set up, it raises
+    :class:`StateDatabaseUnavailable`.
     """
     path = database_path(api_config.get_data_root())
     key = (path, api_config.is_reader())
@@ -108,16 +117,23 @@ def connection() -> sqlite3.Connection:
     if opened is not None:
         opened[1].close()  # the configured instance changed, as between tests
         _local.opened = None
-    if key[1]:
-        connection = connect_read_only(path)
-    else:
-        if not path.exists():
-            raise StateDatabaseUnavailable(f"{path} is not set up yet: the writer sets it up at its start")
-        connection = connect(path)
-        if (version := schema_version(connection)) != SCHEMA_VERSION:
-            connection.close()
-            raise StateDatabaseUnavailable(f"{path} is at schema version {version}, not {SCHEMA_VERSION}")
+    connection = connect_read_only(path) if key[1] else _connect_writer(path)
     _local.opened = (key, connection)
+    return connection
+
+
+def _connect_writer(path: Path) -> sqlite3.Connection:
+    """A read-write connection to a database at this release's version."""
+    if not path.exists():
+        raise StateDatabaseUnavailable(
+            path,
+            "does not exist yet: the writer creates it when it starts, and a script on its first write. "
+            "If the writer has started, the database went missing: restart it, which says how to recover",
+        )
+    connection = connect(path)
+    if (version := schema_version(connection)) != SCHEMA_VERSION:
+        connection.close()
+        raise StateDatabaseUnavailable(path, f"is at schema version {version}, not {SCHEMA_VERSION}")
     return connection
 
 
@@ -140,7 +156,7 @@ def connect_read_only(path: Path) -> sqlite3.Connection:
     is stopped.
     """
     if not path.exists():
-        raise StateDatabaseUnavailable(f"{path} does not exist yet: the writer creates it on its first start")
+        raise StateDatabaseUnavailable(path, "does not exist yet: the writer creates it on its first start")
     try:
         connection = sqlite3.connect(
             f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None
@@ -148,14 +164,15 @@ def connect_read_only(path: Path) -> sqlite3.Connection:
         version = schema_version(connection)
     except sqlite3.OperationalError as exc:
         raise StateDatabaseUnavailable(
-            f"cannot read {path}: {exc}. A reader needs the writer running, "
-            f"or write access to {path.parent} for SQLite's -wal and -shm files"
+            path,
+            f"cannot be read: {exc}. A reader needs the writer running, or write access to the "
+            "database's folder for SQLite's -wal and -shm files",
         ) from exc
     if version != SCHEMA_VERSION:
         connection.close()
         state = "not set up yet" if version == 0 else f"at schema version {version}"
         raise StateDatabaseUnavailable(
-            f"{path} is {state}, and this release reads version {SCHEMA_VERSION}: start the writer of this release"
+            path, f"is {state}, and this release reads version {SCHEMA_VERSION}: start the writer of this release"
         )
     return connection
 
