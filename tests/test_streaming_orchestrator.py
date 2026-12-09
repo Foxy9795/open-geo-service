@@ -600,6 +600,78 @@ def test_orchestrator_writes_and_reads_through_real_icechunk_repo(tmp_path: Path
     assert rerun.periods_written == 0
 
 
+@pytest.mark.parametrize("fault", ["wrong-period", "multiple-times", "missing-time"])
+def test_orchestrator_keeps_committed_icechunk_prefix_when_plugin_returns_wrong_time(
+    tmp_path: Path, fault: str
+) -> None:
+    class FaultyPlugin(_FakePlugin):
+        async def fetch_period(self, period_id: str, bbox: list[float], **params: Any) -> xr.Dataset:
+            ds = await super().fetch_period(period_id, bbox, **params)
+            if period_id != "2026-01-02":
+                return ds
+            if fault == "missing-time":
+                return ds.drop_vars("t")
+            wrong = ds.assign_coords(t=[np.datetime64("2026-01-01", "D")])
+            if fault == "multiple-times":
+                return xr.concat([ds, wrong], dim="t")
+            return wrong
+
+    store_path = tmp_path / "streaming-store.icechunk"
+    with pytest.raises(RuntimeError, match="Fetched dataset for 2026-01-02"):
+        run_streaming_ingest_sync(
+            plugin=FaultyPlugin(),
+            params={},
+            bbox=[0.0, 0.0, 1.0, 1.0],
+            start="2026-01-01",
+            end="2026-01-03",
+            store_path=store_path,
+            period_type="daily",
+        )
+
+    repo = icechunk.Repository.open(icechunk.local_filesystem_storage(str(store_path)))
+    with xr.open_zarr(repo.readonly_session("ingest").store) as ds:
+        assert [str(item)[:10] for item in ds["t"].values] == ["2026-01-01"]
+        assert ds["precip"].values[:, 0, 0].tolist() == [1.0]
+
+
+def test_orchestrator_requires_an_explicit_ordinal_coordinate(tmp_path: Path) -> None:
+    class OrdinalPlugin:
+        time_dim = "ordinal"
+
+        def __init__(self, explicit_coordinate: bool) -> None:
+            self.explicit_coordinate = explicit_coordinate
+
+        async def periods(self, start: str, end: str) -> list[str]:
+            return ["0"]
+
+        async def fetch_period(self, period_id: str, bbox: list[float], **params: Any) -> xr.Dataset:
+            dataset = xr.Dataset(
+                {"precip": (("ordinal", "y", "x"), np.ones((1, 1, 1), dtype=np.float32))},
+                coords={"y": [0.0], "x": [1.0]},
+            )
+            return dataset.assign_coords(ordinal=[0]) if self.explicit_coordinate else dataset
+
+    store_path = tmp_path / "ordinal-store.icechunk"
+
+    def run(explicit_coordinate: bool) -> int:
+        return run_streaming_ingest_sync(
+            plugin=OrdinalPlugin(explicit_coordinate),
+            params={},
+            bbox=[0.0, 0.0, 1.0, 1.0],
+            start="0",
+            end="0",
+            store_path=store_path,
+            period_type="climatology",
+        ).periods_written
+
+    # Xarray can synthesize [0] for an unlabeled dimension on lookup, but a
+    # later resume needs the explicitly stored axis to recover the period ID.
+    with pytest.raises(RuntimeError, match="must carry exactly one 'ordinal' coordinate"):
+        run(False)
+    assert run(True) == 1
+    assert run(True) == 0
+
+
 class _UnpublishedTailPlugin(_FakePlugin):
     """2026-01-02 and 03 are a real gap; the newest two days are listed empty until ``published``."""
 

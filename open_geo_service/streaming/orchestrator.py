@@ -48,6 +48,7 @@ from open_geo_service.streaming.protocol import (
 )
 from open_geo_service.streaming.store import (
     committed_data_group,
+    coordinate_period_ids,
     ensure_fetched_at,
     is_store_empty,
     read_committed_period_ids,
@@ -352,6 +353,14 @@ async def run_streaming_ingest(
                     ds, fallback_crs=fallback_crs, time_dim=time_dim, x_dim=x_dim, y_dim=y_dim
                 )
                 ds = prepared.dataset
+                coord = ds.coords[time_dim] if time_dim in ds.coords else None
+                if coord is None or coord.dims != (time_dim,) or coord.size != 1:
+                    raise RuntimeError(
+                        f"Fetched dataset for {period_id} must carry exactly one {time_dim!r} coordinate"
+                    )
+                actual = coordinate_period_ids(coord, period_type)
+                if actual != [period_id]:
+                    raise RuntimeError(f"Fetched dataset for {period_id} has {time_dim!r} period {actual[0]!r}")
                 # Infer the grid from the first fetched period, before _strip_cf_encoding
                 # so the nodata sentinel survives into the spec.
                 if spec is None:
