@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -600,9 +601,19 @@ def test_orchestrator_writes_and_reads_through_real_icechunk_repo(tmp_path: Path
     assert rerun.periods_written == 0
 
 
-@pytest.mark.parametrize("fault", ["wrong-period", "multiple-times", "missing-time"])
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("wrong-period", "has 't' period '2026-01-01', expected 2026-01-02"),
+        ("multiple-times", "has more than one 't' value: ['2026-01-01', '2026-01-02']"),
+        ("object-times", "has more than one 't' value: (could not format sample values)"),
+        ("missing-time", "has no 't' coordinate; got coordinates "),
+        ("wrong-dimensions", "has 't' along dimensions ('t', 'band'), expected ('t',)"),
+        ("empty-time", "has no values in its 't' coordinate, expected one"),
+    ],
+)
 def test_orchestrator_keeps_committed_icechunk_prefix_when_plugin_returns_wrong_time(
-    tmp_path: Path, fault: str
+    tmp_path: Path, fault: str, diagnostic: str
 ) -> None:
     class FaultyPlugin(_FakePlugin):
         async def fetch_period(self, period_id: str, bbox: list[float], **params: Any) -> xr.Dataset:
@@ -611,27 +622,52 @@ def test_orchestrator_keeps_committed_icechunk_prefix_when_plugin_returns_wrong_
                 return ds
             if fault == "missing-time":
                 return ds.drop_vars("t")
+            if fault == "wrong-dimensions":
+                result = ds.drop_vars("t").assign_coords(t=(("t", "band"), ds.coords["t"].to_numpy()[:, None]))
+                assert result.coords["t"].dims == ("t", "band") and result.coords["t"].size == 1
+                return result
+            if fault == "empty-time":
+                return ds.isel(t=slice(0, 0))
             wrong = ds.assign_coords(t=[np.datetime64("2026-01-01", "D")])
-            if fault == "multiple-times":
-                return xr.concat([ds, wrong], dim="t")
+            if fault in {"multiple-times", "object-times"}:
+                result = xr.concat([wrong, ds], dim="t")
+                if fault == "object-times":
+                    result = result.assign_coords(t=("t", np.array(["first", "second"], dtype=object)))
+                    assert result.coords["t"].dtype.kind == "O"
+                return result
             return wrong
 
     store_path = tmp_path / "streaming-store.icechunk"
-    with pytest.raises(RuntimeError, match="Fetched dataset for 2026-01-02"):
-        run_streaming_ingest_sync(
-            plugin=FaultyPlugin(),
+
+    def run(plugin: _FakePlugin, periods: list[str] | None = None) -> int:
+        return run_streaming_ingest_sync(
+            plugin=plugin,
             params={},
             bbox=[0.0, 0.0, 1.0, 1.0],
             start="2026-01-01",
             end="2026-01-03",
+            periods=periods,
             store_path=store_path,
             period_type="daily",
-        )
+        ).periods_written
 
-    repo = icechunk.Repository.open(icechunk.local_filesystem_storage(str(store_path)))
+    assert run(_FakePlugin(), ["2026-01-01"]) == 1
+    storage = icechunk.local_filesystem_storage(str(store_path))
+    before = icechunk.Repository.open(storage).lookup_branch("ingest")
+    with pytest.raises(RuntimeError, match=re.escape(f"Fetched dataset for 2026-01-02 {diagnostic}")):
+        run(FaultyPlugin())
+    repo = icechunk.Repository.open(storage)
+    assert repo.lookup_branch("ingest") == before
     with xr.open_zarr(repo.readonly_session("ingest").store) as ds:
         assert [str(item)[:10] for item in ds["t"].values] == ["2026-01-01"]
         assert ds["precip"].values[:, 0, 0].tolist() == [1.0]
+
+    assert run(_FakePlugin()) == 2
+    repo = icechunk.Repository.open(storage)
+    with xr.open_zarr(repo.readonly_session("ingest").store) as ds:
+        assert [str(item)[:10] for item in ds["t"].values] == ["2026-01-01", "2026-01-02", "2026-01-03"]
+        assert ds["precip"].values[:, 0, 0].tolist() == [1.0, 2.0, 3.0]
+    assert run(_FakePlugin()) == 0
 
 
 def test_orchestrator_requires_an_explicit_ordinal_coordinate(tmp_path: Path) -> None:
@@ -666,7 +702,7 @@ def test_orchestrator_requires_an_explicit_ordinal_coordinate(tmp_path: Path) ->
 
     # Xarray can synthesize [0] for an unlabeled dimension on lookup, but a
     # later resume needs the explicitly stored axis to recover the period ID.
-    with pytest.raises(RuntimeError, match="must carry exactly one 'ordinal' coordinate"):
+    with pytest.raises(RuntimeError, match="has no 'ordinal' coordinate"):
         run(False)
     assert run(True) == 1
     assert run(True) == 0
